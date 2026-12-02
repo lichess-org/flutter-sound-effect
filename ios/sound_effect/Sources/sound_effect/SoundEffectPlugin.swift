@@ -6,6 +6,9 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
 
   private var maxConcurrentSounds = 1
   private var audioMap = [String : [AVAudioPlayer]]()
+  private var soundUrls = [String : URL]()
+  // Method calls run on a background task queue and notifications on other threads.
+  private let lock = NSLock()
   private var registrar: FlutterPluginRegistrar? = nil
   private var isSessionActive = false
 
@@ -30,6 +33,11 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
         selector: #selector(appWillEnterForeground),
         name: UIApplication.willEnterForegroundNotification,
         object: nil)
+    NotificationCenter.default.addObserver(
+        instance,
+        selector: #selector(mediaServicesWereReset),
+        name: AVAudioSession.mediaServicesWereResetNotification,
+        object: AVAudioSession.sharedInstance())
   }
 
   deinit {
@@ -44,7 +52,36 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
 
   @objc private func appWillEnterForeground() {
     guard isSessionActive else { return }
-    try? AVAudioSession.sharedInstance().setActive(true)
+    do {
+      try configureSession()
+      try AVAudioSession.sharedInstance().setActive(true)
+    } catch let error as NSError {
+      print("Failed to activate the audio session: \(error.localizedDescription)")
+    }
+  }
+
+  // A reset discards the session settings and invalidates existing players:
+  // https://developer.apple.com/library/archive/qa/qa1749/_index.html
+  @objc private func mediaServicesWereReset() {
+    guard isSessionActive else { return }
+    try? configureSession()
+    lock.lock()
+    defer { lock.unlock() }
+    for (audioId, url) in soundUrls {
+      audioMap[audioId] = (0..<maxConcurrentSounds).compactMap { _ in
+        let player = try? AVAudioPlayer(contentsOf: url)
+        player?.prepareToPlay()
+        return player
+      }
+    }
+  }
+
+  // The default category stops other apps' audio, so set it again before each
+  // activation in case a media services reset dropped it.
+  private func configureSession() throws {
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.ambient, mode: .default, options: [])
+    try session.setPreferredIOBufferDuration(0.005)
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -52,13 +89,9 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
     case "init":
         let args = call.arguments as! [String: Any]
         maxConcurrentSounds = (args["maxStreams"] as? Int) ?? 1
-        let session: AVAudioSession = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(AVAudioSession.Category.ambient,
-                mode: AVAudioSession.Mode.default,
-                options: [])
-            try session.setPreferredIOBufferDuration(0.005)
-            try session.setActive(true)
+            try configureSession()
+            try AVAudioSession.sharedInstance().setActive(true)
             isSessionActive = true
         } catch let error as NSError {
             print("Failed to set the audio session: \(error.localizedDescription)")
@@ -85,6 +118,8 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
         let fullPath = Bundle.main.path(forResource: resourceKey, ofType: nil)!
         let pathUrl = URL(fileURLWithPath: fullPath)
 
+        lock.lock()
+        defer { lock.unlock() }
         do {
             for i in 0..<maxConcurrentSounds {
                 player = try AVAudioPlayer(contentsOf: pathUrl)
@@ -103,6 +138,7 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
                                 details: nil ))
             return
         }
+        soundUrls[audioId] = pathUrl
 
         result(nil)
     case "play":
@@ -114,7 +150,10 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
             return
         }
 
-        guard let players = audioMap[audioId] else {
+        lock.lock()
+        let loadedPlayers = audioMap[audioId]
+        lock.unlock()
+        guard let players = loadedPlayers else {
             result(FlutterError(code: "PLAY_ERROR",
                                 message: "Invalid soundId",
                                 details: "No audio player found for soundId: \(audioId)" ))
@@ -133,7 +172,10 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
 
         result(nil)
     case "release":
+        lock.lock()
         audioMap.removeAll()
+        soundUrls.removeAll()
+        lock.unlock()
         isSessionActive = false
         try? AVAudioSession.sharedInstance().setActive(false,
             options: .notifyOthersOnDeactivation)
