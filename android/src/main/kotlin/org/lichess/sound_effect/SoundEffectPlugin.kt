@@ -29,6 +29,12 @@ class SoundEffectPlugin: FlutterPlugin, MethodCallHandler, SoundPool.OnLoadCompl
   private var soundPool: SoundPool? = null
   private var lifecycle: Lifecycle? = null
 
+  // Method calls run on a background task queue, while engine detachment, SoundPool
+  // callbacks and lifecycle events run on the platform thread. This lock guards
+  // soundPool, the maps and isDetached across those threads.
+  private val lock = Any()
+  private var isDetached = false
+
   // Map of audio IDs to SoundPool sample IDs
   private val audioMap = HashMap<String, Int>()
 
@@ -44,6 +50,16 @@ class SoundEffectPlugin: FlutterPlugin, MethodCallHandler, SoundPool.OnLoadCompl
   }
 
   override fun onMethodCall(call: MethodCall, result: Result) {
+    synchronized(lock) {
+      if (isDetached) {
+        result.error("Detached from engine", null, null)
+        return
+      }
+      handleMethodCall(call, result)
+    }
+  }
+
+  private fun handleMethodCall(call: MethodCall, result: Result) {
     when (call.method) {
       "init" -> {
         if (soundPool !== null) {
@@ -80,7 +96,7 @@ class SoundEffectPlugin: FlutterPlugin, MethodCallHandler, SoundPool.OnLoadCompl
 
         try {
           val assetPath = binding.flutterAssets.getAssetFilePathBySubpath(path)
-         // SoundPool duplicates the file descriptor, so we must close ours once loaded.
+          // SoundPool duplicates the file descriptor, so we must close ours once loaded.
           val sampleId = binding.applicationContext.assets.openFd(assetPath).use { afd ->
             soundPool!!.load(afd, 1)
           }
@@ -112,26 +128,33 @@ class SoundEffectPlugin: FlutterPlugin, MethodCallHandler, SoundPool.OnLoadCompl
         result.success(null)
       }
       "release" -> {
-        soundPool?.release()
-        soundPool = null
-        audioMap.clear()
-        soundMap.clear()
+        releaseSoundPool()
         result.success(null)
       }
       else -> result.notImplemented()
     }
   }
 
-  override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-    channel.setMethodCallHandler(null)
+  // Must be called while holding [lock].
+  private fun releaseSoundPool() {
     soundPool?.release()
     soundPool = null
     audioMap.clear()
     soundMap.clear()
   }
 
+  override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+    channel.setMethodCallHandler(null)
+    // Waits for any in-flight method call to finish, then prevents later ones
+    // (such as a pending init) from creating a SoundPool that would never be released.
+    synchronized(lock) {
+      isDetached = true
+      releaseSoundPool()
+    }
+  }
+
   override fun onLoadComplete(soundPool: SoundPool, sampleId: Int, status: Int) {
-    val audioId = soundMap[sampleId] ?: return
+    val audioId = synchronized(lock) { soundMap[sampleId] } ?: return
     if (status == 0) {
       channel.invokeMethod("onLoadComplete", hashMapOf("soundId" to audioId))
     } else {
@@ -164,10 +187,10 @@ class SoundEffectPlugin: FlutterPlugin, MethodCallHandler, SoundPool.OnLoadCompl
   // DefaultLifecycleObserver — pause/resume audio when app is backgrounded/foregrounded
 
   override fun onStop(owner: LifecycleOwner) {
-    soundPool?.autoPause()
+    synchronized(lock) { soundPool?.autoPause() }
   }
 
   override fun onStart(owner: LifecycleOwner) {
-    soundPool?.autoResume()
+    synchronized(lock) { soundPool?.autoResume() }
   }
 }
