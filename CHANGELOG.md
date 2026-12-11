@@ -1,3 +1,8 @@
+## 0.3.0
+
+- Migrate Android plugin to Built-in Kotlin. Requires Flutter 3.44 or later.
+- Fix file descriptor and SoundPool leaks on Android.
+
 ## 0.2.0
 
 - Add Swift Package Manager support for iOS
