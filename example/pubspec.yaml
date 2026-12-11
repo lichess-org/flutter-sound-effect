@@ -16,6 +16,7 @@ dependencies:
     path: ../
 
   cupertino_icons: ^1.0.9
+  material_ui: ^1.13.0
 
 dev_dependencies:
   integration_test:
