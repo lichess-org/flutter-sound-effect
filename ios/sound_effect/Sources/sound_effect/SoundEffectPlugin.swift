@@ -52,8 +52,9 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
 
   @objc private func appWillEnterForeground() {
     guard isSessionActive else { return }
+    // The reset notification may arrive after this one, so check here too.
+    restoreSessionIfReset()
     do {
-      try configureSession()
       try AVAudioSession.sharedInstance().setActive(true)
     } catch let error as NSError {
       print("Failed to activate the audio session: \(error.localizedDescription)")
@@ -64,7 +65,7 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
   // https://developer.apple.com/library/archive/qa/qa1749/_index.html
   @objc private func mediaServicesWereReset() {
     guard isSessionActive else { return }
-    try? configureSession()
+    restoreSessionIfReset()
     lock.lock()
     defer { lock.unlock() }
     for (audioId, url) in soundUrls {
@@ -76,8 +77,18 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
     }
   }
 
-  // The default category stops other apps' audio, so set it again before each
-  // activation in case a media services reset dropped it.
+  // A media services reset puts the session back to the default category, which
+  // stops other apps' audio. Any other category was set by the host app or
+  // another plugin, so leave it alone.
+  private func restoreSessionIfReset() {
+    guard AVAudioSession.sharedInstance().category == .soloAmbient else { return }
+    do {
+      try configureSession()
+    } catch let error as NSError {
+      print("Failed to restore the audio session: \(error.localizedDescription)")
+    }
+  }
+
   private func configureSession() throws {
     let session = AVAudioSession.sharedInstance()
     try session.setCategory(.ambient, mode: .default, options: [])
