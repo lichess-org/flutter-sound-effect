@@ -64,10 +64,12 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
   // A reset discards the session settings and invalidates existing players:
   // https://developer.apple.com/library/archive/qa/qa1749/_index.html
   @objc private func mediaServicesWereReset() {
-    guard isSessionActive else { return }
-    restoreSessionIfReset()
     lock.lock()
     defer { lock.unlock() }
+    // Sounds can be loaded and played even if "init" failed to activate the
+    // session, so their players must be recreated in that case too.
+    guard isSessionActive || !soundUrls.isEmpty else { return }
+    restoreSessionIfReset()
     for (audioId, url) in soundUrls {
       var players = [AVAudioPlayer]()
       do {
