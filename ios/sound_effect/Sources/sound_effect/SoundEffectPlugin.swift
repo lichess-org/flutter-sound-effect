@@ -69,11 +69,18 @@ public class SoundEffectPlugin: NSObject, FlutterPlugin {
     lock.lock()
     defer { lock.unlock() }
     for (audioId, url) in soundUrls {
-      audioMap[audioId] = (0..<maxConcurrentSounds).compactMap { _ in
-        let player = try? AVAudioPlayer(contentsOf: url)
-        player?.prepareToPlay()
-        return player
+      var players = [AVAudioPlayer]()
+      do {
+        for _ in 0..<maxConcurrentSounds {
+          let player = try AVAudioPlayer(contentsOf: url)
+          player.prepareToPlay()
+          players.append(player)
+        }
+      } catch let error as NSError {
+        print("Failed to reload sound \(audioId): \(error.localizedDescription)")
       }
+      // Without players, remove the entry so that "play" reports an error.
+      audioMap[audioId] = players.isEmpty ? nil : players
     }
   }
 
