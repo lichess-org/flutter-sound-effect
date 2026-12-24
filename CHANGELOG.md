@@ -1,3 +1,11 @@
+## 0.3.1
+
+- Fix other apps' audio being paused each time the app returns to the foreground
+after an iOS media services reset.
+- Fix sounds no longer playing after an iOS media services reset.
+- `play` now throws a `PlatformException` on iOS if a sound could not be
+reloaded after a reset. Call `load` again to recover it.
+
 ## 0.3.0
 
 - Migrate Android plugin to Built-in Kotlin. Requires Flutter 3.44 or later.
